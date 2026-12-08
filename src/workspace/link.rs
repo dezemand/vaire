@@ -36,6 +36,10 @@ pub struct LinkPlan {
     /// The symlink target as it will be stored (relative to the packages dir when the
     /// paths share a prefix — portable if the checkout and target move together).
     pub stored: PathBuf,
+    /// The canonical (absolute) target. Windows junctions cannot hold a relative path, so
+    /// the junction fallback links to this instead of `stored`.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    target: PathBuf,
 }
 
 /// What sits at a `.vaire/packages/<name>` entry right now.
@@ -94,13 +98,18 @@ pub fn plan(root: &Path, name: &str, path: &Path) -> std::result::Result<LinkPla
         )));
     }
 
-    let stored = super::relative_to(&target, &packages).unwrap_or(target);
-    Ok(LinkPlan { entry, stored })
+    let stored = super::relative_to(&target, &packages).unwrap_or_else(|| target.clone());
+    Ok(LinkPlan {
+        entry,
+        stored,
+        target,
+    })
 }
 
 /// Commit a staged link: create the symlink at a temporary name, then rename over the
 /// entry — atomically replacing an existing symlink, so a reader never observes the entry
-/// missing. Returns the stored target.
+/// missing. Returns the target as written (the relative `stored` form, or the absolute
+/// target when Windows had to fall back to a junction).
 pub fn commit(plan: LinkPlan) -> Result<String> {
     let tmp = plan.entry.with_file_name(format!(
         ".{}.tmp-{}",
@@ -108,7 +117,7 @@ pub fn commit(plan: LinkPlan) -> Result<String> {
         std::process::id()
     ));
     let _ = remove_symlink(&tmp);
-    symlink_dir(&plan.stored, &tmp)?;
+    let written = symlink_dir(&plan, &tmp)?;
     // Windows cannot rename over an existing directory symlink; clear it first there.
     #[cfg(windows)]
     let _ = remove_symlink(&plan.entry);
@@ -116,7 +125,7 @@ pub fn commit(plan: LinkPlan) -> Result<String> {
         let _ = remove_symlink(&tmp);
         return Err(e.into());
     }
-    Ok(plan.stored.display().to_string())
+    Ok(written.display().to_string())
 }
 
 /// Withdraw an entry this run created — used when a link turns out to satisfy one
@@ -132,13 +141,40 @@ pub fn remove(entry: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, link)
+fn symlink_dir<'a>(plan: &'a LinkPlan, link: &Path) -> std::io::Result<&'a Path> {
+    std::os::unix::fs::symlink(&plan.stored, link)?;
+    Ok(&plan.stored)
 }
 
+/// A directory symlink needs `SeCreateSymbolicLinkPrivilege` (admin, or Developer Mode).
+/// Without it, fall back to a junction — no privilege needed, and the rest of vaire sees
+/// it the same way (std reports a junction as a symlink, `remove_dir` removes it, and
+/// `canonicalize` resolves through it). A junction must hold an absolute local path, so it
+/// points at the canonical target rather than the relative `stored` form.
 #[cfg(windows)]
-fn symlink_dir(target: &Path, link: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, link)
+fn symlink_dir<'a>(plan: &'a LinkPlan, link: &Path) -> std::io::Result<&'a Path> {
+    /// `ERROR_PRIVILEGE_NOT_HELD`
+    const PRIVILEGE_NOT_HELD: i32 = 1314;
+    match std::os::windows::fs::symlink_dir(&plan.stored, link) {
+        Ok(()) => Ok(&plan.stored),
+        Err(e) if e.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
+            let target = strip_verbatim(&plan.target);
+            junction::create(target, link)?;
+            Ok(target)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `canonicalize` on Windows yields `\\?\C:\...`; give the junction (and the path we
+/// report) the plain `C:\...` form. UNC (`\\?\UNC\...`) is left alone — junctions cannot
+/// point at network shares anyway, and `junction::create` will say so.
+#[cfg(windows)]
+fn strip_verbatim(path: &Path) -> &Path {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with(r"UNC\") => Path::new(rest),
+        _ => path,
+    }
 }
 
 #[cfg(unix)]
