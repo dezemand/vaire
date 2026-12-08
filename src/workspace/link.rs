@@ -158,17 +158,30 @@ fn symlink_dir<'a>(plan: &'a LinkPlan, link: &Path) -> std::io::Result<&'a Path>
     match std::os::windows::fs::symlink_dir(&plan.stored, link) {
         Ok(()) => Ok(&plan.stored),
         Err(e) if e.raw_os_error() == Some(PRIVILEGE_NOT_HELD) => {
-            let target = strip_verbatim(&plan.target);
-            junction::create(target, link)?;
-            Ok(target)
+            // Hand over the verbatim (`\\?\`) canonical path, not the stripped one:
+            // `junction::create` runs `GetFullPathNameW`, which on a plain `C:\...` path
+            // drops trailing dots and spaces (`pkg.` → `pkg`) and could aim the junction
+            // at a different directory than the one `plan` validated. Verbatim paths pass
+            // through unnormalized, and the crate strips the prefix itself.
+            junction::create(&plan.target, link)?;
+            // Belt and braces: refuse a junction that does not land on the validated target.
+            if std::fs::canonicalize(link).ok().as_deref() != Some(plan.target.as_path()) {
+                let _ = remove_symlink(link);
+                return Err(std::io::Error::other(format!(
+                    "junction at {} does not resolve to {}",
+                    link.display(),
+                    strip_verbatim(&plan.target).display()
+                )));
+            }
+            Ok(strip_verbatim(&plan.target))
         }
         Err(e) => Err(e),
     }
 }
 
-/// `canonicalize` on Windows yields `\\?\C:\...`; give the junction (and the path we
-/// report) the plain `C:\...` form. UNC (`\\?\UNC\...`) is left alone — junctions cannot
-/// point at network shares anyway, and `junction::create` will say so.
+/// `canonicalize` on Windows yields `\\?\C:\...`; report the plain `C:\...` form. Display
+/// only — the junction itself is created from the verbatim path. UNC (`\\?\UNC\...`) is
+/// left alone.
 #[cfg(windows)]
 fn strip_verbatim(path: &Path) -> &Path {
     match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
