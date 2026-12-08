@@ -121,6 +121,11 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"],
 # Interactive prompts for `vaire configure` (guided TUI-style wizard)
 inquire = { version = "0.9", optional = true }
 
+# Windows: `.vaire/packages/<name>` falls back to a directory junction when the user may
+# not create symlinks (no admin, no Developer Mode). Junctions need no privilege.
+[target.'cfg(windows)'.dependencies]
+junction = "1"
+
 [dev-dependencies]
 # Throwaway git-repo corpora for integration tests
 tempfile = "3"
