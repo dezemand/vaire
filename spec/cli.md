@@ -1523,7 +1523,10 @@ Where a declared dependency **lives** on this machine. Each entry
 `.vaire/packages/<name>` is a symlink (or a real directory) whose target is a package: a
 directory with a `knowledge.toml` declaring that same `name`. `vaire add <name> --link
 <path>` creates the entry (§4.2a); everything under `.vaire/` is gitignored, so links are
-per-checkout state — the committed manifest carries only `name = "^MAJOR"`.
+per-checkout state — the committed manifest carries only `name = "^MAJOR"`. On Windows,
+where a directory symlink needs admin rights or Developer Mode, `vaire` falls back to a
+directory **junction** to the package's absolute path; a junction counts as a link
+everywhere this section says symlink.
 
 **Resolution.** An `@pkg/type:id` reference resolves through the *referencing* package's
 own dependencies (design.md §9): the alias must be in that package's `[dependencies]`

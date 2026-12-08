@@ -3,6 +3,16 @@
 The format loosely follows [Keep a Changelog](https://keepachangelog.com); this project
 uses [Semantic Versioning](https://semver.org).
 
+## [0.3.3] — 2026-12-08
+
+### Fixed
+- **Linking a package works on Windows without admin rights** (#68). `vaire add --link`
+  and local-packages discovery create `.vaire/packages/<name>` as a directory symlink,
+  which Windows only allows with admin rights or Developer Mode, so for everyone else they
+  failed. They now fall back to a directory junction, which needs no privilege. A junction
+  holds the package's absolute path rather than a relative one, so moving the checkout and
+  the package together leaves it broken until discovery re-links it (cli.md §6.5).
+
 ## [0.3.2] — 2026-09-15
 
 ### Added
